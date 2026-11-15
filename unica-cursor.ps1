@@ -3,6 +3,8 @@
   Устанавливает Unica для Cursor и подключает её к отдельным проектам.
 
 .DESCRIPTION
+  Для установки запустите .\unica-cursor.cmd install
+
   Команды
     install   [-Version stable|vX.Y.Z-rc.N | -Ref <ref>] [-McpMode roots|project] [-Prefetch] [-ExpandPaths] [-Force]
     update    с теми же параметрами, что и install
@@ -24,10 +26,9 @@
 
   Подробности в README.md и docs/usage.md.
 #>
-# Keep the UTF-8 BOM so Windows PowerShell 5.1 reads the Russian text correctly.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
+    [Parameter(Position = 0)]
     [ValidateSet('install', 'update', 'rollback', 'enable', 'disable', 'status', 'uninstall')]
     [string]$Command,
 
@@ -63,10 +64,60 @@ param(
     [switch]$KeepCache
 )
 
+# Keep the UTF-8 BOM so Windows PowerShell 5.1 reads the Russian text correctly.
 $ErrorActionPreference = 'Stop'
 # Inside functions $PSBoundParameters is the function's own, so keep the script's.
 $script:BoundParams = $PSBoundParameters
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+
+if (-not $Command) {
+    $commands = [ordered]@{
+        install   = 'Установить Unica'
+        update    = 'Обновить Unica'
+        rollback  = 'Вернуться к предыдущей версии'
+        enable    = 'Включить Unica в проекте'
+        disable   = 'Отключить Unica в проекте'
+        status    = 'Показать состояние установки и проекта'
+        uninstall = 'Удалить Unica'
+    }
+    $commandNames = @($commands.Keys)
+    Write-Host 'Выберите команду Unica для Cursor'
+    for ($i = 0; $i -lt $commandNames.Count; $i++) {
+        $name = $commandNames[$i]
+        Write-Host ('  {0}. {1} — {2}' -f ($i + 1), $name, $commands[$name])
+    }
+    Write-Host '  0. Выход'
+
+    do {
+        try { $answer = Read-Host 'Номер или название команды [0]' }
+        catch {
+            Write-Output (Get-Help -Name $PSCommandPath).Description.Text
+            return
+        }
+        if ([string]::IsNullOrWhiteSpace($answer)) { return }
+        $answer = $answer.Trim()
+        if ($commandNames -contains $answer) {
+            $Command = $answer
+            break
+        }
+        $number = 0
+        if ([int]::TryParse($answer, [ref]$number)) {
+            if ($number -eq 0) { return }
+            if ($number -ge 1 -and $number -le $commandNames.Count) {
+                $Command = $commandNames[$number - 1]
+                break
+            }
+        }
+        Write-Warning "Введите число от 0 до $($commandNames.Count) или название команды из меню."
+    } while ($true)
+
+    if ($Command -in 'enable', 'disable', 'status' -and -not $script:BoundParams.ContainsKey('Path')) {
+        try { $projectPath = Read-Host 'Путь к проекту [текущая папка]' }
+        catch { return }
+        if ($null -eq $projectPath) { return }
+        $Path = $projectPath.Trim()
+    }
+}
 
 # ----------------------------------------------------------------------------
 # Constants and paths
