@@ -40,6 +40,12 @@ function Test-McpCompatibility { return $true }
 function Set-ModeLink { param($Name, $State) $script:linked = $Name }
 function Register-Hook { }
 function Remove-OldInstalls { }
+function Write-Progress {
+    param([string]$Activity, [string]$Status, [int]$PercentComplete, [switch]$Completed)
+    if ($Completed) { $script:progress.Add('completed') }
+    else { $script:progress.Add([string]$PercentComplete) }
+}
+$script:progress = New-Object 'System.Collections.Generic.List[string]'
 try {
     foreach ($dir in @((Join-Path $SourceDir '.git'), (Join-Path $SourceDir '.claude-plugin'), (Join-Path $SourceDir 'plugins/unica/.claude-plugin'), (Join-Path $install 'bootstrap/bin/win-x64'))) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -62,7 +68,16 @@ class Bootstrap {
         var state = Environment.GetEnvironmentVariable("UNICA_PROVIDER_STATE_DIR");
         if (!Directory.Exists(cache) || !Directory.Exists(state)) return 91;
         if (Environment.GetEnvironmentVariable("UNICA_HOST_CONTEXT_REQUIRED") != "1") return 92;
-        if (File.Exists(Path.Combine(cache, "fail"))) return 42;
+        Console.Error.WriteLine("unica-bootstrap: 20 of 100 bytes (20%)");
+        Console.Error.WriteLine("unica-bootstrap: 21 of 100 bytes (20%)");
+        if (File.Exists(Path.Combine(cache, "fail"))) {
+            Console.Error.WriteLine("fixture: connection interrupted");
+            return 42;
+        }
+        Console.Error.WriteLine("unica-bootstrap: 100 of 100 bytes (100%)");
+        Console.Error.WriteLine("unica-bootstrap: 0 of 200 bytes (0%)");
+        Console.Error.WriteLine("unica-bootstrap: 200 of 200 bytes (100%)");
+        Console.WriteLine("fixture: components ready");
         File.WriteAllText(Path.Combine(cache, "delivered"), File.ReadAllText(Path.Combine(cache, "..", "active.json")));
         return 0;
     }
@@ -75,7 +90,13 @@ class Bootstrap {
             $Prefetch = $explicitPrefetch
             Save-Active 'old-version' 'older-version'
             $script:linked = $null
-            Invoke-Install
+            $script:progress.Clear()
+            $output = Invoke-Install 6>&1 | Out-String
+            if (($script:progress -join ',') -ne '20,100,0,100,completed') {
+                throw "Unexpected download progress: $($script:progress -join ',')"
+            }
+            if ($output -match 'bytes \(\d+%\)') { throw 'Raw progress messages were printed as lines' }
+            if ($output -notmatch 'fixture: components ready') { throw 'Bootstrap stdout was lost' }
             $delivered = Join-Path $RuntimesDir 'delivered'
             if (-not (Test-Path -LiteralPath $delivered)) { throw "$command without -Prefetch did not deliver engines" }
             $atDelivery = Read-JsonFile $delivered
@@ -88,7 +109,12 @@ class Bootstrap {
             $script:linked = $null
             Set-Content -LiteralPath (Join-Path $RuntimesDir 'fail') -Value 'fail'
             $failure = $null
-            try { Invoke-Install } catch { $failure = $_.Exception.Message }
+            $script:progress.Clear()
+            $messages = @(
+                try { Invoke-Install 6>&1 } catch { $failure = $_.Exception.Message }
+            ) | Out-String
+            if ($messages -notmatch 'fixture: connection interrupted') { throw 'Bootstrap diagnostic was lost' }
+            if (($script:progress -join ',') -ne '20,completed') { throw 'Progress was not cleared after download failure' }
             if (-not $failure -or $failure -notmatch '42') { throw 'Bootstrap failure was not reported with its exit code' }
             if ([IO.File]::ReadAllText($ActiveFile) -ne $before -or $script:linked) { throw 'Failed download changed the active installation' }
             Remove-Item -LiteralPath (Join-Path $RuntimesDir 'fail')

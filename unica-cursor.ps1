@@ -70,55 +70,6 @@ $ErrorActionPreference = 'Stop'
 $script:BoundParams = $PSBoundParameters
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
 
-if (-not $Command) {
-    $commands = [ordered]@{
-        install   = 'Установить Unica'
-        update    = 'Обновить Unica'
-        rollback  = 'Вернуться к предыдущей версии'
-        enable    = 'Включить Unica в проекте'
-        disable   = 'Отключить Unica в проекте'
-        status    = 'Показать состояние установки и проекта'
-        uninstall = 'Удалить Unica'
-    }
-    $commandNames = @($commands.Keys)
-    Write-Host 'Выберите команду Unica для Cursor'
-    for ($i = 0; $i -lt $commandNames.Count; $i++) {
-        $name = $commandNames[$i]
-        Write-Host ('  {0}. {1} — {2}' -f ($i + 1), $name, $commands[$name])
-    }
-    Write-Host '  0. Выход'
-
-    do {
-        try { $answer = Read-Host 'Номер или название команды [0]' }
-        catch {
-            Write-Output (Get-Help -Name $PSCommandPath).Description.Text
-            return
-        }
-        if ([string]::IsNullOrWhiteSpace($answer)) { return }
-        $answer = $answer.Trim()
-        if ($commandNames -contains $answer) {
-            $Command = $answer
-            break
-        }
-        $number = 0
-        if ([int]::TryParse($answer, [ref]$number)) {
-            if ($number -eq 0) { return }
-            if ($number -ge 1 -and $number -le $commandNames.Count) {
-                $Command = $commandNames[$number - 1]
-                break
-            }
-        }
-        Write-Warning "Введите число от 0 до $($commandNames.Count) или название команды из меню."
-    } while ($true)
-
-    if ($Command -in 'enable', 'disable', 'status' -and -not $script:BoundParams.ContainsKey('Path')) {
-        try { $projectPath = Read-Host 'Путь к проекту [текущая папка]' }
-        catch { return }
-        if ($null -eq $projectPath) { return }
-        $Path = $projectPath.Trim()
-    }
-}
-
 # ----------------------------------------------------------------------------
 # Constants and paths
 # ----------------------------------------------------------------------------
@@ -1106,7 +1057,36 @@ function Invoke-Install {
     Write-Step 'Загружаем ядро Unica и все движки. Это может занять некоторое время.'
     $exe = Join-Path $installDir $script:BootstrapRelPath
     Invoke-WithUnicaEnv $null {
-        & $exe prefetch --plugin-root $installDir | Out-Host
+        $activity = 'Загрузка компонента Unica'
+        $lastPercent = -1
+        try {
+            & {
+                # Windows PowerShell treats redirected native stderr as errors.
+                $ErrorActionPreference = 'Continue'
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $exe prefetch --plugin-root $installDir 2>&1
+            } | ForEach-Object {
+                if ($_ -is [System.Management.Automation.ErrorRecord] -and
+                    $_.FullyQualifiedErrorId -notin 'NativeCommandError', 'NativeCommandErrorMessage') {
+                    throw $_
+                }
+
+                $line = [string]$_
+                if ($line -match '^unica-bootstrap:\s+\d+ of \d+ bytes \((\d{1,3})%\)\s*$' -and [int]$Matches[1] -le 100) {
+                    $percent = [int]$Matches[1]
+                    if ($percent -ne $lastPercent) {
+                        Write-Progress -Activity $activity -Status "$percent%" -PercentComplete $percent
+                        $lastPercent = $percent
+                    }
+                }
+                else {
+                    Write-Host $line
+                }
+            }
+        }
+        finally {
+            if ($lastPercent -ge 0) { Write-Progress -Activity $activity -Completed }
+        }
         # Check in this scope: the environment wrapper does not propagate
         # a native process's LASTEXITCODE back to its caller.
         if ($LASTEXITCODE -ne 0) {
@@ -1341,6 +1321,72 @@ function Invoke-Uninstall {
 # ----------------------------------------------------------------------------
 # Dispatch
 # ----------------------------------------------------------------------------
+try {
+    $startupInstall = (Get-Active).current
+    $startupVersion = (Get-InstallState $startupInstall).version
+    if ($startupVersion) {
+        Write-Host "Установлена Unica $startupVersion."
+    }
+    elseif ($startupInstall) {
+        Write-Warn 'Версия активной установки Unica неизвестна.'
+    }
+    else {
+        Write-Host 'Unica не установлена.'
+    }
+}
+catch {
+    Write-Warn "Не удалось определить текущую версию Unica. $($_.Exception.Message)"
+}
+
+if (-not $Command) {
+    $commands = [ordered]@{
+        install   = 'Установить Unica'
+        update    = 'Обновить Unica'
+        rollback  = 'Вернуться к предыдущей версии'
+        enable    = 'Включить Unica в проекте'
+        disable   = 'Отключить Unica в проекте'
+        status    = 'Показать состояние установки и проекта'
+        uninstall = 'Удалить Unica'
+    }
+    $commandNames = @($commands.Keys)
+    Write-Host 'Выберите команду Unica для Cursor'
+    for ($i = 0; $i -lt $commandNames.Count; $i++) {
+        $name = $commandNames[$i]
+        Write-Host ('  {0}. {1} — {2}' -f ($i + 1), $name, $commands[$name])
+    }
+    Write-Host '  0. Выход'
+
+    do {
+        try { $answer = Read-Host 'Номер или название команды [0]' }
+        catch {
+            Write-Output (Get-Help -Name $PSCommandPath).Description.Text
+            return
+        }
+        if ([string]::IsNullOrWhiteSpace($answer)) { return }
+        $answer = $answer.Trim()
+        if ($commandNames -contains $answer) {
+            $Command = $answer
+            break
+        }
+        $number = 0
+        if ([int]::TryParse($answer, [ref]$number)) {
+            if ($number -eq 0) { return }
+            if ($number -ge 1 -and $number -le $commandNames.Count) {
+                $Command = $commandNames[$number - 1]
+                break
+            }
+        }
+        Write-Warning "Введите число от 0 до $($commandNames.Count) или название команды из меню."
+    } while ($true)
+
+    if ($Command -in 'enable', 'disable', 'status' -and -not $script:BoundParams.ContainsKey('Path')) {
+        try { $projectPath = Read-Host 'Путь к проекту [текущая папка]' }
+        catch { return }
+        if ($null -eq $projectPath) { return }
+        $Path = $projectPath.Trim()
+    }
+}
+
 try {
     switch ($Command) {
         'install'   { Invoke-Install }
