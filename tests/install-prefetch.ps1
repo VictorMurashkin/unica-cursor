@@ -18,6 +18,11 @@ $RuntimesDir = Join-Path $root 'runtimes'
 $ProviderStateDir = Join-Path $root 'provider-state'
 $ActiveFile = Join-Path $root 'active.json'
 $TemplatesDir = Join-Path $repo 'templates'
+$HooksDir = Join-Path $root 'hooks'
+$HooksJson = Join-Path $root 'hooks.json'
+$script:HookScriptName = 'unica-workspace.ps1'
+$script:HookCommand = 'powershell -NoProfile -ExecutionPolicy Bypass -File ./hooks/unica-workspace.ps1'
+$HookTemplate = Join-Path $repo 'hooks/unica-workspace.ps1'
 $script:BootstrapRelPath = 'bootstrap/bin/win-x64/unica-bootstrap.exe'
 $script:AdapterVersion = 2
 $script:MinVersion = '0.13.0-rc.6'
@@ -38,7 +43,6 @@ function Invoke-Git { }
 function Resolve-Commit { return $commit }
 function Test-McpCompatibility { return $true }
 function Set-ModeLink { param($Name, $State) $script:linked = $Name }
-function Register-Hook { }
 function Remove-OldInstalls { }
 function Write-Progress {
     param([string]$Activity, [string]$Status, [int]$PercentComplete, [switch]$Completed)
@@ -120,6 +124,14 @@ class Bootstrap {
             Remove-Item -LiteralPath (Join-Path $RuntimesDir 'fail')
         }
     }
+    Save-Active 'old-version' 'older-version'
+    $before = [IO.File]::ReadAllText($ActiveFile)
+    $script:linked = $null
+    Write-TextFile $HooksJson '{invalid'
+    $failure = $null
+    try { Invoke-Install 6>&1 | Out-Null } catch { $failure = $_.Exception.Message }
+    if ($failure -notlike '*hooks.json*') { throw 'Expected an error reading hooks.json' }
+    if ([IO.File]::ReadAllText($ActiveFile) -cne $before -or $script:linked) { throw 'Hook registration failure switched the active installation' }
     Write-Host 'install/update engine delivery and failure atomicity: ok'
 }
 finally {

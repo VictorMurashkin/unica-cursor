@@ -167,6 +167,10 @@ RC не выбирается автоматически. Для обновлен
 Пустой маркер, созданный вручную, тоже включает плагин. В режиме `project` этого
 мало: сервер должен быть записан в `.cursor/mcp.json`, что делает `enable`.
 Маркер можно не коммитить. `enable` сам в `.gitignore` его не добавляет.
+Если имя `unica` в `.cursor/mcp.json` уже занято сервером из другой папки,
+`enable` в режиме `project` сообщает о конфликте до создания маркера.
+Для намеренной замены используйте `enable -Force`. Исходная запись останется
+в `.cursor/mcp.json.bak`. Повторный `enable` с теми же настройками сохраняет эту копию.
 
 `disable` удаляет маркер, свою запись сервера и блок правила между
 `<!-- unica-cursor:begin -->` и `<!-- unica-cursor:end -->`. Запись `unica`,
@@ -205,6 +209,11 @@ Cursor запускает `<установка>\cursor\unica-cursor-shim.exe`, �
   `tool is not in the canonical v0.13 profile`;
 - агенту Cursor показывает только `content`, а Unica может оставить его пустым
   и вернуть результат в `structuredContent`. В чате это выглядит как `(omitted)`.
+
+На Windows Cursor также может подставить `/c:/...` в пути к кэшу, состоянию
+провайдера и папке проекта. Перед запуском загрузчика адаптер убирает начальный
+слеш перед буквой диска. Чтобы получить исправление для уже установленной версии
+Unica, выполните `update -Version stable` и перезагрузите окно Cursor.
 
 Журнал обмена: переменная окружения сервера `UNICA_CURSOR_SHIM_LOG` с путём к файлу.
 
@@ -262,7 +271,8 @@ Cursor запускает `<установка>\cursor\unica-cursor-shim.exe`, �
   `<!-- unica-cursor:begin ... -->` и `<!-- unica-cursor:end -->`.
   Повторный запуск обновляет только этот блок. Свой текст пишите вне блока.
 - Перед изменением существующего файла рядом сохраняется `.bak`.
-- `-NoRule` отключает этот шаг. `disable` убирает блок.
+- `-NoRule` отключает этот шаг. `disable` убирает блок. Если в правиле был
+  свой YAML-заголовок, он сохраняется даже без текста под ним.
 
 ## Несколько папок в workspace
 
@@ -285,6 +295,11 @@ Cursor запускает `<установка>\cursor\unica-cursor-shim.exe`, �
 заменить нельзя. Хранятся текущая и предыдущая установки, остальные удаляются.
 Занятый каталог остаётся до следующего запуска.
 
+Скрипт регистрирует хук до переключения версии. Если файл
+`%USERPROFILE%\.cursor\hooks.json` повреждён или его обновление завершилось
+ошибкой, текущая и предыдущая установки сохраняются. Исправьте причину,
+указанную в сообщении об ошибке, и повторите `update`.
+
 Новая версия начинает работать после **Developer: Reload Window** в каждом окне.
 
 Перед сборкой скрипт сверяет `.mcp.json` пакета с `templates/upstream-mcp.json`
@@ -301,12 +316,16 @@ Cursor не запустил второй, неадаптированный се
 
 ## Проверка адаптера
 
-Проверки выбора версий и обязательной поставки движков без сети (Windows PowerShell 5.1):
+Проверки выбора версий, загрузки движков, подключения проекта и сохранности
+его настроек работают без сети в Windows PowerShell 5.1.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/release-selection.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/release-api.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/install-prefetch.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/enable-workspace.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/managed-settings.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/shim-paths.ps1
 ```
 
 Отдельная проверка с доступом к GitHub устанавливает стабильную версию,
@@ -317,9 +336,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests/install-prefetch.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/install-releases.ps1
 ```
 
-Она не запускает Cursor и сервер Unica. Пример RC должен оставаться доступным
-после текущей стабильной версии; при выпуске новой стабильной версии обновите
-тег в этом тесте. Временный профиль удаляется после проверки.
+Тест выбирает текущую стабильную версию через `-Version stable`, а фиксированный
+RC устанавливает по тегу через `-Ref`. Затем он проверяет откат к стабильной
+версии и удаляет временный профиль. Запуск в окне Cursor проверяется отдельно.
 
 ## Удаление
 

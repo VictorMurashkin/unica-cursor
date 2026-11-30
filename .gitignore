@@ -17,3 +17,5 @@ tests/*
 !tests/install-releases.ps1
 !tests/install-prefetch.ps1
 !tests/enable-workspace.ps1
+!tests/managed-settings.ps1
+!tests/shim-paths.ps1

@@ -73,7 +73,7 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } 
 # ----------------------------------------------------------------------------
 # Constants and paths
 # ----------------------------------------------------------------------------
-$script:AdapterVersion = 3
+$script:AdapterVersion = 4
 $script:MinVersion = '0.13.0-rc.6'
 $script:MarketplaceUrl = 'https://github.com/IngvarConsulting/unica-marketplace'
 $script:HookScriptName = 'unica-workspace.ps1'
@@ -606,7 +606,7 @@ function Test-HookRegistered {
     $doc = Read-JsonFile $HooksJson
     if ($null -eq $doc -or -not (Test-JsonProp $doc 'hooks') -or -not (Test-JsonProp $doc.hooks 'workspaceOpen')) { return $false }
     foreach ($entry in @($doc.hooks.workspaceOpen)) {
-        if ($entry -and $entry.command -like "*$script:HookScriptName*") { return $true }
+        if ($entry.command -eq $script:HookCommand) { return $true }
     }
     return $false
 }
@@ -615,22 +615,23 @@ function Register-Hook {
     if (-not (Test-Path -LiteralPath $HookTemplate -PathType Leaf)) {
         throw "Шаблон обработчика workspaceOpen не найден: $HookTemplate"
     }
+    $doc = Read-JsonFile $HooksJson
     if (-not (Test-Path -LiteralPath $HooksDir)) {
         New-Item -ItemType Directory -Path $HooksDir -Force | Out-Null
     }
     Copy-Item -LiteralPath $HookTemplate -Destination (Join-Path $HooksDir $script:HookScriptName) -Force
 
-    $doc = Read-JsonFile $HooksJson
     if ($null -eq $doc) { $doc = [pscustomobject]@{} }
-    if (Test-Path -LiteralPath $HooksJson) {
-        Copy-Item -LiteralPath $HooksJson -Destination "$HooksJson.bak" -Force
-    }
-    if (-not (Test-JsonProp $doc 'version')) { Set-JsonProp $doc 'version' 1 }
     if (-not (Test-JsonProp $doc 'hooks') -or $null -eq $doc.hooks) { Set-JsonProp $doc 'hooks' ([pscustomobject]@{}) }
 
     $existing = @()
     if (Test-JsonProp $doc.hooks 'workspaceOpen') { $existing = @($doc.hooks.workspaceOpen) }
-    $kept = @($existing | Where-Object { $_ -and -not ($_.command -like "*$script:HookScriptName*") })
+    $kept = @($existing | Where-Object { $_.command -ne $script:HookCommand })
+    if ((Test-JsonProp $doc 'version') -and $existing.Count -eq ($kept.Count + 1)) { return }
+    if (Test-Path -LiteralPath $HooksJson) {
+        Copy-Item -LiteralPath $HooksJson -Destination "$HooksJson.bak" -Force
+    }
+    if (-not (Test-JsonProp $doc 'version')) { Set-JsonProp $doc 'version' 1 }
     $entry = [pscustomobject]@{ command = $script:HookCommand }
     Set-JsonProp $doc.hooks 'workspaceOpen' (@($kept) + $entry)
     Write-JsonFile $HooksJson $doc
@@ -638,9 +639,9 @@ function Register-Hook {
 
 function Unregister-Hook {
     $doc = Read-JsonFile $HooksJson
-    if ($null -ne $doc -and (Test-JsonProp $doc 'hooks') -and (Test-JsonProp $doc.hooks 'workspaceOpen')) {
+    if (@($doc.hooks.workspaceOpen.command) -contains $script:HookCommand) {
         Copy-Item -LiteralPath $HooksJson -Destination "$HooksJson.bak" -Force
-        $kept = @(@($doc.hooks.workspaceOpen) | Where-Object { $_ -and -not ($_.command -like "*$script:HookScriptName*") })
+        $kept = @($doc.hooks.workspaceOpen | Where-Object { $_.command -ne $script:HookCommand })
         if ($kept.Count -gt 0) {
             Set-JsonProp $doc.hooks 'workspaceOpen' $kept
         }
@@ -695,15 +696,17 @@ function Set-ProjectRule([string]$ProjectRoot) {
         Write-TextFile $file $template
         return 'created'
     }
-    $text = (Read-TextFile $file).Replace("`r`n", "`n")
+    $text = Read-TextFile $file
+    $newline = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $block = $block.Replace("`n", $newline)
     $match = [regex]::Match($text, $script:RuleBlockPattern)
     if ($match.Success) {
         $new = $text.Substring(0, $match.Index) + $block + $text.Substring($match.Index + $match.Length)
-        if ($new -eq $text) { return 'unchanged' }
+        if ($new -ceq $text) { return 'unchanged' }
         $result = 'updated'
     }
     else {
-        $new = $text.TrimEnd() + "`n`n" + $block + "`n"
+        $new = $text + $newline + $block + $newline
         $result = 'appended'
     }
     Copy-Item -LiteralPath $file -Destination "$file.bak" -Force
@@ -714,15 +717,23 @@ function Set-ProjectRule([string]$ProjectRoot) {
 function Remove-ProjectRule([string]$ProjectRoot) {
     $file = Get-RuleFile $ProjectRoot
     if (-not (Test-Path -LiteralPath $file)) { return $false }
-    $text = (Read-TextFile $file).Replace("`r`n", "`n")
+    $text = Read-TextFile $file
     $match = [regex]::Match($text, $script:RuleBlockPattern)
     if (-not $match.Success) { return $false }
-    $rest = ($text.Substring(0, $match.Index) + $text.Substring($match.Index + $match.Length)).Trim()
-    $rest = [regex]::Replace($rest, "\n{3,}", "`n`n")
-    $withoutFrontMatter = ([regex]::Replace($rest, '(?s)^---\n.*?\n---', '')).Trim()
+    $before = $text.Substring(0, $match.Index)
+    $after = $text.Substring($match.Index + $match.Length)
+    if ($after -in '', "`n", "`r`n") {
+        # Drop only the line breaks added around an appended block.
+        $rest = [regex]::Replace($before, '\r?\n\z', '')
+    }
+    else {
+        $rest = $before + $after
+    }
+    $template = Read-TextFile (Join-Path $TemplatesDir 'unica-rule.mdc')
+    $templateHeader = ([regex]::Replace($template, $script:RuleBlockPattern, '')).Replace("`r`n", "`n").Trim()
     Copy-Item -LiteralPath $file -Destination "$file.bak" -Force
-    if ($withoutFrontMatter) {
-        Write-TextFile $file ($rest + "`n")
+    if ($rest.Trim() -and $rest.Replace("`r`n", "`n").Trim() -cne $templateHeader) {
+        Write-TextFile $file $rest
     }
     else {
         Remove-Item -LiteralPath $file -Force
@@ -783,8 +794,11 @@ function Add-GeneratedGitIgnore([string]$ProjectRoot) {
 
 function Test-OurServerEntry($Entry) {
     if ($null -eq $Entry) { return $false }
-    $command = [string]$Entry.command
-    return ($command -like '*unica-bootstrap*' -or $command -like '*unica-cursor-shim*')
+    $command = ([string]$Entry.command).Replace('/', '\')
+    foreach ($dir in '${userHome}\.cursor\unica\current', $CurrentLink) {
+        if ($command -eq "$dir\$script:ShimRelPath" -or $command -eq "$dir\$script:BootstrapRelPath") { return $true }
+    }
+    return $false
 }
 
 function Add-ProjectMcpEntry([string]$ProjectRoot, $Entry) {
@@ -792,8 +806,12 @@ function Add-ProjectMcpEntry([string]$ProjectRoot, $Entry) {
     $doc = Read-JsonFile $file
     if ($null -eq $doc) { $doc = [pscustomobject]@{} }
     if (Test-JsonProp $doc 'mcpServers') {
-        if ((Test-JsonProp $doc.mcpServers $script:ProjectServerName) -and -not (Test-OurServerEntry $doc.mcpServers.($script:ProjectServerName)) -and -not $Force) {
-            throw "В '$file' уже настроен другой MCP-сервер с именем '$($script:ProjectServerName)'. Для замены укажите -Force."
+        if (Test-JsonProp $doc.mcpServers $script:ProjectServerName) {
+            $existing = $doc.mcpServers.($script:ProjectServerName)
+            if (-not (Test-OurServerEntry $existing) -and -not $Force) {
+                throw "В '$file' уже настроен другой MCP-сервер с именем '$($script:ProjectServerName)'. Для замены укажите -Force."
+            }
+            if ((ConvertTo-Json $existing -Depth 20 -Compress) -ceq (ConvertTo-Json $Entry -Depth 20 -Compress)) { return }
         }
     }
     else {
@@ -1094,6 +1112,10 @@ function Invoke-Install {
         }
     }
 
+    # Register before switching so an invalid or unwritable hooks.json leaves rollback intact.
+    Write-Step 'Регистрируем обработчик workspaceOpen'
+    Register-Hook
+
     # 9. Switch ----------------------------------------------------------------
     $newState = Get-InstallState $installName
     $previous = $null
@@ -1105,12 +1127,10 @@ function Invoke-Install {
     Write-Step "Активная установка: $installName"
     Write-InstallLog "Активирована установка $installName (предыдущая: $previous)"
 
-    # 10-11. Cleanup and hook --------------------------------------------------
+    # 10. Cleanup --------------------------------------------------------------
     Remove-OldInstalls $installName $previous
-    Write-Step 'Регистрируем обработчик workspaceOpen'
-    Register-Hook
 
-    # 12. Summary --------------------------------------------------------------
+    # 11. Summary --------------------------------------------------------------
     Write-Host ''
     Write-Host "Установлена Unica $version (режим: $mode)." -ForegroundColor Green
     Write-Info "Каталог установки: $installDir"
@@ -1162,10 +1182,6 @@ function Invoke-Enable {
     $project = Resolve-ProjectPath
     $state = Get-InstallState $active.current
 
-    $marker = Get-MarkerFile $project
-    Write-TextFile $marker ("Unica is enabled for this project (managed by unica-cursor.ps1).`r`nDelete this file to disable it.`r`n")
-    Write-Host "Создан маркер: $marker" -ForegroundColor Green
-
     if ($state -and $state.mcpMode -eq 'project') {
         $entry = Get-ProjectServerEntry ([bool]$state.expandPaths)
         Add-ProjectMcpEntry $project $entry
@@ -1200,6 +1216,11 @@ function Invoke-Enable {
             'updated'   { Write-Host "Блок Unica обновлён в файле: $ruleFile" -ForegroundColor Green }
             'unchanged' { Write-Info "Правило агента актуально: $ruleFile" }
         }
+    }
+    $marker = Get-MarkerFile $project
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) {
+        Write-TextFile $marker ("Unica is enabled for this project (managed by unica-cursor.ps1).`r`nDisable with unica-cursor.ps1 disable.`r`n")
+        Write-Host "Создан маркер: $marker" -ForegroundColor Green
     }
     Write-Info 'Если в рабочей области несколько папок, проект 1С должен быть первым.'
     Write-Info 'В Cursor выполните «Developer: Reload Window».'

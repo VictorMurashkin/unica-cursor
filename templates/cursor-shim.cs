@@ -470,6 +470,15 @@ internal static class Program
     {
         ProcessStartInfo info = new ProcessStartInfo(command[0], JoinArguments(Slice(command, 1)));
         info.UseShellExecute = false;
+        // Cursor may expand ${userHome} and ${workspaceFolder} as /c:/... in MCP env.
+        foreach (string name in new[] { "UNICA_RUNTIME_CACHE_DIR", "UNICA_PROVIDER_STATE_DIR", "CLAUDE_PROJECT_DIR" })
+        {
+            string path = info.EnvironmentVariables[name];
+            if (!string.IsNullOrEmpty(path))
+            {
+                info.EnvironmentVariables[name] = Regex.Replace(path, @"^[/\\]+(?=[A-Za-z]:[/\\])", "");
+            }
+        }
         info.RedirectStandardInput = true;
         info.RedirectStandardOutput = true;
         info.StandardOutputEncoding = Utf8;

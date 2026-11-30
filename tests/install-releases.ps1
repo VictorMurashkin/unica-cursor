@@ -35,7 +35,8 @@ try {
     if ($state.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Stable selection installed a pre-release' }
     Assert-Runtimes $unicaHome $stable.current
 
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $adapter update -Version v0.15.0-rc.1
+    # This historical RC stays available by marketplace tag after newer stable releases.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $adapter update -Ref v0.15.0-rc.1
     if ($LASTEXITCODE -ne 0) { throw 'RC installation failed' }
     $rc = Get-Content -LiteralPath $activeFile -Raw | ConvertFrom-Json
     $state = Get-Content -LiteralPath (Join-Path $unicaHome "installs/$($rc.current)/.unica-cursor-state.json") -Raw | ConvertFrom-Json
